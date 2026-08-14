@@ -1,0 +1,36 @@
+{
+  "name": "ai-viral-clip-generator",
+  "private": true,
+  "version": "0.1.0",
+  "description": "AI-powered short-form clip generator monorepo",
+  "packageManager": "pnpm@9.1.0",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build:shared": "pnpm --filter @clipforge/shared build",
+    "dev": "pnpm run build:shared && pnpm --parallel --filter @clipforge/shared --filter ./apps/* dev",
+    "dev:api": "pnpm run build:shared && pnpm --filter @clipforge/api dev",
+    "dev:worker": "pnpm run build:shared && pnpm --filter @clipforge/worker dev",
+    "dev:web": "pnpm run build:shared && pnpm --filter @clipforge/web dev",
+    "build": "pnpm run build:shared && pnpm -r --if-present build",
+    "lint": "pnpm -r --if-present lint",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm -r --if-present test",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "prisma:generate": "pnpm --filter @clipforge/database prisma:generate",
+    "prisma:migrate": "pnpm --filter @clipforge/database prisma:migrate",
+    "prisma:deploy": "pnpm --filter @clipforge/database prisma:deploy",
+    "prisma:seed": "pnpm --filter @clipforge/database prisma:seed",
+    "prisma:studio": "pnpm --filter @clipforge/database prisma:studio"
+  },
+  "devDependencies": {
+    "@typescript-eslint/eslint-plugin": "^7.16.0",
+    "@typescript-eslint/parser": "^7.16.0",
+    "eslint": "^8.57.0",
+    "eslint-config-prettier": "^9.1.0",
+    "prettier": "^3.3.2",
+    "typescript": "^5.5.3"
+  }
+}

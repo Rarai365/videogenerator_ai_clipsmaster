@@ -1,0 +1,590 @@
+// AI Viral Clip Generator - relational schema
+// See docs/DATABASE.md for an entity-relationship overview and index rationale.
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../generated/client"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------- Identity & Access ----------
+
+enum Role {
+  USER
+  ADMIN
+  SUPPORT
+}
+
+model User {
+  id                String   @id @default(uuid())
+  email             String   @unique
+  passwordHash      String
+  name              String
+  role              Role     @default(USER)
+  emailVerifiedAt   DateTime?
+  isSuspended       Boolean  @default(false)
+  suspendedReason   String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  refreshTokens         RefreshToken[]
+  passwordResetTokens   PasswordResetToken[]
+  emailVerificationTokens EmailVerificationToken[]
+  projects              Project[]
+  videos                Video[]
+  clips                 Clip[]
+  exports               Export[]
+  socialAccounts        SocialAccount[]
+  publishingJobs         PublishingJob[]
+  subscription          Subscription?
+  usageRecords           UsageRecord[]
+  auditLogs              AuditLog[]
+  loginAttempts           LoginAttempt[]
+
+  @@index([role])
+}
+
+model RefreshToken {
+  id         String   @id @default(uuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash  String   @unique
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  createdAt  DateTime @default(now())
+  replacedByTokenHash String?
+
+  @@index([userId])
+}
+
+model PasswordResetToken {
+  id         String   @id @default(uuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash  String   @unique
+  expiresAt  DateTime
+  usedAt     DateTime?
+  createdAt  DateTime @default(now())
+
+  @@index([userId])
+}
+
+model EmailVerificationToken {
+  id         String   @id @default(uuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash  String   @unique
+  expiresAt  DateTime
+  usedAt     DateTime?
+  createdAt  DateTime @default(now())
+
+  @@index([userId])
+}
+
+model LoginAttempt {
+  id        String   @id @default(uuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  email     String
+  success   Boolean
+  ipAddress String
+  createdAt DateTime @default(now())
+
+  @@index([email, createdAt])
+  @@index([ipAddress, createdAt])
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  action     String   // e.g. "auth.login", "clip.publish", "admin.plan.update"
+  targetType String?  // e.g. "Clip", "User", "SubscriptionPlan"
+  targetId   String?
+  metadata   Json?
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([action, createdAt])
+}
+
+// ---------- Content ----------
+
+model Project {
+  id          String   @id @default(uuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  videos Video[]
+  clips  Clip[]
+
+  @@index([userId])
+}
+
+enum VideoStatus {
+  UPLOADING
+  UPLOADED
+  PROCESSING
+  READY
+  FAILED
+}
+
+model Video {
+  id               String      @id @default(uuid())
+  userId           String
+  user             User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  projectId        String?
+  project          Project?    @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  originalFileName String
+  storageBucket    String
+  storageKey       String
+  fileSizeBytes    BigInt
+  mimeType         String
+  status           VideoStatus @default(UPLOADING)
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+
+  metadata        VideoMetadata?
+  transcript      Transcript?
+  processingJobs  ProcessingJob[]
+  clips           Clip[]
+
+  @@index([userId, status])
+  @@index([projectId])
+}
+
+model VideoMetadata {
+  id             String   @id @default(uuid())
+  videoId        String   @unique
+  video          Video    @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  durationMs     Int
+  width          Int
+  height         Int
+  fps            Float
+  videoCodec     String
+  audioCodec     String?
+  hasAudio       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+}
+
+// ---------- Processing ----------
+
+enum JobStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+model ProcessingJob {
+  id           String    @id @default(uuid())
+  videoId      String
+  video        Video     @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  status       JobStatus @default(QUEUED)
+  currentStage String    @default("queued")
+  progressPct  Int       @default(0)
+  errorMessage String?
+  attempts     Int       @default(0)
+  startedAt    DateTime?
+  completedAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  events ProcessingJobEvent[]
+
+  @@index([videoId])
+  @@index([status])
+}
+
+model ProcessingJobEvent {
+  id        String   @id @default(uuid())
+  jobId     String
+  job       ProcessingJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  stage     String
+  message   String
+  progressPct Int
+  createdAt DateTime @default(now())
+
+  @@index([jobId, createdAt])
+}
+
+// ---------- Transcript ----------
+
+model Transcript {
+  id         String   @id @default(uuid())
+  videoId    String   @unique
+  video      Video    @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  language   String
+  durationMs Int
+  createdAt  DateTime @default(now())
+
+  segments TranscriptSegment[]
+  speakers Speaker[]
+}
+
+model Speaker {
+  id           String     @id @default(uuid())
+  transcriptId String
+  transcript   Transcript @relation(fields: [transcriptId], references: [id], onDelete: Cascade)
+  label        String     // e.g. "speaker_1"
+  displayName  String?
+
+  @@index([transcriptId])
+}
+
+model TranscriptSegment {
+  id           String     @id @default(uuid())
+  transcriptId String
+  transcript   Transcript @relation(fields: [transcriptId], references: [id], onDelete: Cascade)
+  text         String
+  startMs      Int
+  endMs        Int
+  speakerLabel String?
+  words        Json       // TranscriptWord[] - word-level timestamps
+
+  @@index([transcriptId, startMs])
+}
+
+// ---------- Clips ----------
+
+enum ClipStatus {
+  PENDING
+  RENDERING
+  READY
+  FAILED
+}
+
+model Clip {
+  id              String     @id @default(uuid())
+  videoId         String
+  video           Video      @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  userId          String
+  user            User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  projectId       String?
+  project         Project?   @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  parentClipId    String?    // set when this clip is an "alternative version" / regeneration
+  parentClip      Clip?      @relation("ClipVersions", fields: [parentClipId], references: [id], onDelete: SetNull)
+  childClips      Clip[]     @relation("ClipVersions")
+
+  startMs         Int
+  endMs            Int
+  targetDurationSec Int
+  status           ClipStatus @default(PENDING)
+  isFavorite       Boolean    @default(false)
+  rationale        String
+  transcriptExcerpt String
+
+  storageBucket    String?
+  storageKey       String?
+  thumbnailStorageKey String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  categories       ClipCategoryAssignment[]
+  score            ClipScore?
+  captionSet       CaptionSet?
+  metadata         ClipMetadata?
+  musicRecs        ClipMusicRecommendation[]
+  editConfig       EditConfig?
+  exports          Export[]
+  publishingJobs   PublishingJob[]
+
+  @@index([videoId])
+  @@index([userId, status])
+  @@index([userId, createdAt])
+}
+
+model ClipCategoryAssignment {
+  id         String  @id @default(uuid())
+  clipId     String
+  clip       Clip    @relation(fields: [clipId], references: [id], onDelete: Cascade)
+  label      String
+  confidence Float
+
+  @@unique([clipId, label])
+  @@index([label])
+}
+
+model ClipScore {
+  id                    String @id @default(uuid())
+  clipId                String @unique
+  clip                  Clip   @relation(fields: [clipId], references: [id], onDelete: Cascade)
+  overall               Int
+  hookStrength          Int
+  emotionalIntensity    Int
+  novelty               Int
+  clarity               Int
+  storytellingQuality   Int
+  visualQuality         Int
+  informationDensity    Int
+  audienceCuriosity     Int
+  pacing                Int
+  retentionPotential    Int
+  explanation           String
+  computedAt            DateTime @default(now())
+}
+
+model CaptionSet {
+  id           String   @id @default(uuid())
+  clipId       String   @unique
+  clip         Clip     @relation(fields: [clipId], references: [id], onDelete: Cascade)
+  templateId   String   @default("classic")
+  font         String   @default("Inter")
+  color        String   @default("#FFFFFF")
+  highlightMode String  @default("word") // "word" | "phrase"
+  createdAt    DateTime @default(now())
+
+  words CaptionWord[]
+}
+
+model CaptionWord {
+  id           String     @id @default(uuid())
+  captionSetId String
+  captionSet   CaptionSet @relation(fields: [captionSetId], references: [id], onDelete: Cascade)
+  text         String
+  startMs      Int
+  endMs        Int
+
+  @@index([captionSetId, startMs])
+}
+
+model ClipMetadata {
+  id            String   @id @default(uuid())
+  clipId        String   @unique
+  clip          Clip     @relation(fields: [clipId], references: [id], onDelete: Cascade)
+  title         String
+  hooks         Json     // string[]
+  description   String
+  caption       String
+  hashtags      Json     // string[]
+  quoteText     String?
+  quoteVerified Boolean  @default(false)
+  keywords      Json     // string[]
+  whyItWorks    String
+  updatedAt     DateTime @updatedAt
+}
+
+model ClipMusicRecommendation {
+  id                     String @id @default(uuid())
+  clipId                 String
+  clip                   Clip   @relation(fields: [clipId], references: [id], onDelete: Cascade)
+  trackId                String
+  title                  String
+  artist                 String
+  mood                   String
+  tempoBpm               Int
+  intensity              String
+  suggestedVolumePercent Int
+  previewUrl             String
+  licensingSource        String
+  rank                   Int    @default(0)
+
+  @@index([clipId, rank])
+}
+
+model EditConfig {
+  id                          String   @id @default(uuid())
+  clipId                      String   @unique
+  clip                        Clip     @relation(fields: [clipId], references: [id], onDelete: Cascade)
+  trimStartMs                 Int
+  trimEndMs                   Int
+  aspectRatio                 String   @default("9:16")
+  cropKeyframes                Json     @default("[]")
+  captionStyleId               String   @default("classic")
+  captionFont                  String   @default("Inter")
+  captionColor                 String   @default("#FFFFFF")
+  captionHighlightMode          String   @default("word")
+  textOverlays                  Json     @default("[]")
+  musicTrackId                  String?
+  musicVolumePercent            Int      @default(25)
+  originalAudioVolumePercent    Int      @default(100)
+  mutedRangesMs                 Json     @default("[]")
+  updatedAt                     DateTime @updatedAt
+}
+
+// ---------- Delivery ----------
+
+model Export {
+  id               String   @id @default(uuid())
+  clipId           String
+  clip             Clip     @relation(fields: [clipId], references: [id], onDelete: Cascade)
+  userId           String
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  preset           String
+  resolutionWidth  Int
+  resolutionHeight Int
+  fps              Int
+  bitrateKbps      Int
+  watermark        Boolean  @default(false)
+  burnInCaptions   Boolean  @default(true)
+  status           JobStatus @default(QUEUED)
+  storageBucket    String?
+  storageKey       String?
+  fileSizeBytes    BigInt?
+  errorMessage     String?
+  createdAt        DateTime @default(now())
+  completedAt      DateTime?
+
+  @@index([clipId])
+  @@index([userId, createdAt])
+}
+
+enum SocialPlatform {
+  YOUTUBE
+  INSTAGRAM
+  FACEBOOK
+  TIKTOK
+}
+
+model SocialAccount {
+  id                String         @id @default(uuid())
+  userId            String
+  user              User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  platform          SocialPlatform
+  externalAccountId String
+  displayName       String
+  accessTokenEnc    String         // encrypted at rest, never sent to frontend
+  refreshTokenEnc   String?
+  tokenExpiresAt    DateTime?
+  scopes            Json           @default("[]")
+  supportsDirectPublish Boolean    @default(false)
+  connectedAt       DateTime       @default(now())
+  revokedAt         DateTime?
+
+  publishingJobs PublishingJob[]
+
+  @@unique([userId, platform, externalAccountId])
+  @@index([userId])
+}
+
+enum PublishingStatus {
+  DRAFT
+  SCHEDULED
+  PUBLISHING
+  PUBLISHED
+  FAILED
+}
+
+model PublishingJob {
+  id              String            @id @default(uuid())
+  clipId          String
+  clip            Clip              @relation(fields: [clipId], references: [id], onDelete: Cascade)
+  userId          String
+  user            User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  socialAccountId String
+  socialAccount   SocialAccount     @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
+  title           String
+  caption         String
+  hashtags        Json              @default("[]")
+  status          PublishingStatus  @default(DRAFT)
+  scheduledAt     DateTime?
+  publishedAt     DateTime?
+  externalPostId  String?
+  errorMessage    String?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  analytics PublishingAnalytics?
+
+  @@index([userId, status])
+  @@index([clipId])
+}
+
+model PublishingAnalytics {
+  id               String        @id @default(uuid())
+  publishingJobId  String        @unique
+  publishingJob    PublishingJob @relation(fields: [publishingJobId], references: [id], onDelete: Cascade)
+  views            Int           @default(0)
+  likes            Int           @default(0)
+  comments         Int           @default(0)
+  shares           Int           @default(0)
+  watchTimeSeconds Int           @default(0)
+  engagementRate   Float         @default(0)
+  lastSyncedAt     DateTime      @default(now())
+}
+
+// ---------- Commerce ----------
+
+model SubscriptionPlan {
+  id                       String   @id @default(uuid())
+  key                      String   @unique // e.g. "free", "creator", "pro"
+  name                     String
+  priceCents               Int
+  billingInterval          String   // "monthly" | "yearly"
+  processingMinutesLimit   Int
+  clipsLimit               Int
+  storageLimitBytes        BigInt
+  isActive                 Boolean  @default(true)
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
+
+  subscriptions Subscription[]
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+  TRIALING
+}
+
+model Subscription {
+  id          String              @id @default(uuid())
+  userId      String              @unique
+  user        User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  planId      String
+  plan        SubscriptionPlan    @relation(fields: [planId], references: [id])
+  status      SubscriptionStatus  @default(TRIALING)
+  currentPeriodStart DateTime     @default(now())
+  currentPeriodEnd   DateTime
+  cancelAtPeriodEnd  Boolean      @default(false)
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+
+  @@index([planId])
+}
+
+enum UsageMetric {
+  PROCESSING_MINUTES
+  CLIPS_GENERATED
+  STORAGE_BYTES
+  AI_CALLS
+}
+
+model UsageRecord {
+  id        String      @id @default(uuid())
+  userId    String
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  metric    UsageMetric
+  amount    Int
+  periodKey String      // e.g. "2026-08" for monthly rollups
+  createdAt DateTime    @default(now())
+
+  @@index([userId, metric, periodKey])
+}
+
+// ---------- Admin / Ops ----------
+
+model AdminAction {
+  id         String   @id @default(uuid())
+  adminUserId String
+  action      String  // e.g. "user.suspend", "job.retry", "plan.update"
+  targetType  String
+  targetId    String
+  metadata    Json?
+  createdAt   DateTime @default(now())
+
+  @@index([adminUserId, createdAt])
+  @@index([targetType, targetId])
+}

@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  NODE_ENV: test
+  DATABASE_URL: postgresql://clipforge:clipforge@localhost:5432/clipforge_test
+  REDIS_URL: redis://localhost:6379
+  JWT_ACCESS_SECRET: ci-only-access-secret-that-is-at-least-32-characters
+  CSRF_SECRET: ci-only-csrf-secret
+  TOKEN_ENCRYPTION_KEY: ci-only-token-encryption-key-32b
+
+jobs:
+  lint-typecheck-test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: clipforge
+          POSTGRES_PASSWORD: clipforge
+          POSTGRES_DB: clipforge_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U clipforge"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile || pnpm install
+
+      - name: Generate Prisma client
+        run: pnpm --filter @clipforge/database prisma:generate
+
+      - name: Apply database migrations
+        run: pnpm --filter @clipforge/database exec prisma migrate deploy
+
+      - name: Seed subscription plans
+        # Bypasses the `dotenv -e ../../.env` wrapper used by `pnpm prisma:seed`
+        # locally, since CI has no .env file - DATABASE_URL etc. come from the
+        # job-level `env:` block above instead. Registration creates a
+        # subscription tied to the seeded "free" plan, so app.test.ts's auth
+        # flow test depends on this having run first.
+        run: pnpm --filter @clipforge/database exec tsx prisma/seed.ts
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Build shared package
+        run: pnpm --filter @clipforge/shared build
+
+      - name: Test
+        run: pnpm test
+
+      - name: Build all apps
+        run: pnpm build

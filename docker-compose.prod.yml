@@ -1,0 +1,47 @@
+# Reference production topology. In most real deployments, postgres/redis/S3
+# would be managed services (RDS, ElastiCache, S3) rather than containers -
+# this file documents the equivalent service shape and shows how to run
+# multiple worker/api replicas behind a reverse proxy / load balancer.
+# Point DATABASE_URL / REDIS_URL / S3_* at your managed services via a real
+# secrets manager rather than a checked-in .env file.
+
+name: clipforge-prod
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    restart: always
+    env_file: .env.production
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+    ports:
+      - "4000:4000"
+
+  worker:
+    build:
+      context: .
+      dockerfile: apps/worker/Dockerfile
+    restart: always
+    env_file: .env.production
+    deploy:
+      replicas: 3
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    restart: always
+    ports:
+      - "8080:80"
+    deploy:
+      replicas: 2
