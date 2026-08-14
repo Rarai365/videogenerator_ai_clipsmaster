@@ -18,5 +18,10 @@ RUN pnpm --filter @clipforge/web build
 
 FROM nginx:1.27-alpine AS runtime
 COPY --from=build /repo/apps/web/dist /usr/share/nginx/html
-COPY apps/web/nginx.conf /etc/nginx/conf.d/default.conf
+# Templated so API_PROXY_PASS can be overridden per environment at container
+# start (nginx's docker-entrypoint runs envsubst on *.template files) -
+# Docker Compose's service-name DNS by default; Railway/other platforms
+# override this via an env var (see docs/DEPLOYMENT.md#railway).
+COPY apps/web/nginx.conf.template /etc/nginx/templates/default.conf.template
+ENV API_PROXY_PASS=http://api:4000
 EXPOSE 80

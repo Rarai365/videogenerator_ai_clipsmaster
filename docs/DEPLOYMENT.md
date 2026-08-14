@@ -43,12 +43,103 @@ have a full orchestrator. For a real production deployment, prefer:
   resolution; provide scoped IAM credentials rather than root keys.
 - **Reverse proxy / CDN**: terminate TLS, serve `apps/web`'s static build
   (or put it behind a CDN directly), proxy `/api` to the `api` service.
-  `apps/web/nginx.conf` shows the proxy shape used inside the `web`
-  container itself if you're not using an external CDN/proxy.
+  `apps/web/nginx.conf.template` shows the proxy shape used inside the `web`
+  container itself if you're not using an external CDN/proxy — the proxy
+  target is templated via the `API_PROXY_PASS` env var (envsubst, applied by
+  the official nginx image's entrypoint) specifically because different
+  platforms resolve service-to-service networking differently: Docker
+  Compose gives you a bare service name (`api`), Railway needs
+  `<service>.railway.internal`, etc.
 - **Secrets**: a real secrets manager (AWS Secrets Manager, Vault, etc.)
   rather than a checked-in `.env` — `docker-compose.prod.yml`'s
   `.env.production` reference is a placeholder for however your platform
   injects environment variables.
+
+## Deploying to Railway
+
+Railway is a good fit for this app's shape (long-running API + worker
+processes, one-click managed Postgres/Redis) without needing to hand-roll
+Kubernetes/ECS. It has no built-in S3-compatible object storage, so pair it
+with an external one (Cloudflare R2 is the simplest - S3-compatible API,
+generous free tier).
+
+1. **Object storage**: create a Cloudflare R2 bucket (or AWS S3) and an API
+   token/access key. You'll need the endpoint, access key, secret key, and
+   bucket name for the env vars below - create four buckets matching
+   `S3_BUCKET_ORIGINALS`/`_CLIPS`/`_THUMBNAILS`/`_EXPORTS` (or one bucket with
+   your own prefixing scheme if you adapt the storage keys).
+
+2. **Create a Railway project** from this GitHub repo, then add managed
+   **Postgres** and **Redis** databases from Railway's plugin catalog - it
+   auto-generates `DATABASE_URL`/`REDIS_URL` variables you'll reference below.
+
+3. **Create three services**, all pointing at the same GitHub repo, each
+   with a different **Dockerfile Path** under Settings → Build (leave the
+   build **root/context as the repo root** - the Dockerfiles `COPY`
+   `packages/shared`/`packages/database` relative to it, so don't set a
+   per-service "Root Directory"):
+   - `api` → Dockerfile path `apps/api/Dockerfile`
+   - `worker` → Dockerfile path `apps/worker/Dockerfile`
+   - `web` → Dockerfile path `apps/web/Dockerfile`
+
+4. **Networking**: only generate a public domain for `web` (Settings →
+   Networking → Generate Domain). Leave `api` and `worker` private - the
+   frontend must stay same-origin with the API for cookie-based
+   auth/CSRF to work, which is why `web`'s nginx proxies `/api` to `api`
+   over Railway's private network instead of exposing `api` publicly.
+
+5. **Environment variables** (Settings → Variables), per service:
+
+   **api**:
+   ```
+   NODE_ENV=production
+   PORT=4000
+   DATABASE_URL=${{Postgres.DATABASE_URL}}
+   REDIS_URL=${{Redis.REDIS_URL}}
+   WEB_APP_URL=https://<your-web-service>.up.railway.app
+   API_PUBLIC_URL=http://api.railway.internal:4000
+   JWT_ACCESS_SECRET=<openssl rand -hex 32>
+   CSRF_SECRET=<openssl rand -hex 32>
+   TOKEN_ENCRYPTION_KEY=<openssl rand -hex 32>
+   S3_ENDPOINT=<your R2/S3 endpoint>
+   S3_ACCESS_KEY_ID=<...>
+   S3_SECRET_ACCESS_KEY=<...>
+   S3_BUCKET_ORIGINALS=clipforge-originals
+   S3_BUCKET_CLIPS=clipforge-clips
+   S3_BUCKET_THUMBNAILS=clipforge-thumbnails
+   S3_BUCKET_EXPORTS=clipforge-exports
+   ```
+   (use Railway's variable-reference syntax `${{Postgres.DATABASE_URL}}` /
+   `${{Redis.REDIS_URL}}` so these stay in sync automatically if the
+   database plugins are ever recreated.)
+
+   **worker**: same `DATABASE_URL`, `REDIS_URL`, `TOKEN_ENCRYPTION_KEY`, and
+   `S3_*` variables as `api` (worker needs no `PORT`/`JWT_*`/`CSRF_*`).
+
+   **web**: `API_PROXY_PASS=http://api.railway.internal:4000` (this is a
+   *build/runtime* var read by nginx's entrypoint, not the app itself -
+   `api.railway.internal` only resolves if your API service is literally
+   named `api`; adjust to match whatever you named it).
+
+6. **Run migrations** from your machine using the Railway CLI, against the
+   real production database, before the app receives traffic:
+   ```bash
+   npm i -g @railway/cli
+   railway login
+   railway link          # select this project
+   railway run --service api pnpm --filter @clipforge/database exec prisma migrate deploy
+   railway run --service api pnpm --filter @clipforge/database exec tsx prisma/seed.ts   # optional: seed plans/demo/admin
+   ```
+
+7. **Deploy** - Railway builds and deploys automatically on push to `main`
+   once services are created. Watch each service's Deploy Logs for the
+   first build (expect several minutes - the worker image also installs
+   FFmpeg via apt).
+
+8. Visit the `web` service's public URL. If login/CSRF fails, double-check
+   `WEB_APP_URL` on `api` exactly matches the web service's actual public
+   URL (CORS + cookie origin checks are strict by design - see
+   `docs/SECURITY.md`).
 
 ## Release checklist
 

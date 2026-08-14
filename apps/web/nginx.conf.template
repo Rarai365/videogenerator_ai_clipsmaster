@@ -8,8 +8,13 @@ server {
         try_files $uri $uri/ /index.html;
     }
 
+    # API_PROXY_PASS is substituted at container start (envsubst, via the
+    # official nginx image's templating entrypoint - see Dockerfile). Defaults
+    # to Docker Compose's service-name DNS; override per environment (e.g.
+    # Railway's private networking uses "<service>.railway.internal" instead
+    # of a bare service name).
     location /api {
-        proxy_pass http://api:4000;
+        proxy_pass ${API_PROXY_PASS};
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
