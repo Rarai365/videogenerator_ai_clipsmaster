@@ -141,6 +141,99 @@ generous free tier).
    URL (CORS + cookie origin checks are strict by design - see
    `docs/SECURITY.md`).
 
+## Deploying to Render
+
+Render is also a good fit for this app's shape. Its private-networking
+hostname is simpler than Railway's (just the service name, no suffix), and
+it has a native Background Worker resource type that matches `apps/worker`
+exactly. Like Railway, it has no built-in S3-compatible storage - pair it
+with Cloudflare R2 or AWS S3 (see step 1 in the Railway section above; the
+same bucket setup applies here).
+
+1. **Object storage**: same as the Railway section above - create an R2 (or
+   S3) bucket and four sub-buckets/prefixes, note the endpoint/keys.
+
+2. **Managed databases**: from the Render dashboard, create a **PostgreSQL**
+   instance and a **Key Value** (Redis-compatible) instance. Note each
+   one's **Internal Connection String** (shown on the resource's page) -
+   these only work from other Render services in the same account/region,
+   which is what you want.
+
+3. **Create three services**, all pointing at this GitHub repo
+   (`Rarai365/videogenerator_ai_clipsmaster`), each as a **Docker**-runtime
+   service with a different Dockerfile path. Leave the Docker **build
+   context as the repo root** - don't set a root directory, since the
+   Dockerfiles `COPY` `packages/shared`/`packages/database` relative to it.
+
+   | Service name | Render type | Dockerfile Path |
+   |---|---|---|
+   | `api` | **Private Service** | `apps/api/Dockerfile` |
+   | `worker` | **Background Worker** | `apps/worker/Dockerfile` |
+   | `web` | **Web Service** | `apps/web/Dockerfile` |
+
+   `api` as Private Service keeps it unreachable from the public internet
+   (same reasoning as Railway: the frontend must stay same-origin with the
+   API for cookie-based auth/CSRF to work). `worker` as Background Worker
+   means Render doesn't expect it to bind to a port or respond to health
+   checks - it just runs the process.
+
+4. **Environment variables**, per service:
+
+   **api** (Settings → Environment):
+   ```
+   NODE_ENV=production
+   PORT=4000
+   DATABASE_URL=<Postgres Internal Connection String>
+   REDIS_URL=<Key Value Internal Connection String>
+   WEB_APP_URL=https://<your-web-service>.onrender.com
+   API_PUBLIC_URL=http://api:4000
+   JWT_ACCESS_SECRET=<openssl rand -hex 32>
+   CSRF_SECRET=<openssl rand -hex 32>
+   TOKEN_ENCRYPTION_KEY=<openssl rand -hex 32>
+   S3_ENDPOINT=<your R2/S3 endpoint>
+   S3_ACCESS_KEY_ID=<...>
+   S3_SECRET_ACCESS_KEY=<...>
+   S3_BUCKET_ORIGINALS=clipforge-originals
+   S3_BUCKET_CLIPS=clipforge-clips
+   S3_BUCKET_THUMBNAILS=clipforge-thumbnails
+   S3_BUCKET_EXPORTS=clipforge-exports
+   ```
+   Setting `PORT` explicitly (rather than relying on Render's default)
+   keeps the port predictable so `web`'s proxy target below matches it.
+
+   **worker**: same `DATABASE_URL`, `REDIS_URL`, `TOKEN_ENCRYPTION_KEY`, and
+   `S3_*` variables as `api` (no `PORT`/`JWT_*`/`CSRF_*` needed).
+
+   **web**:
+   ```
+   API_PROXY_PASS=http://api:4000
+   ```
+   Render's private-networking hostname for a service is just its name
+   (unlike Railway's `.railway.internal` suffix) - if this doesn't resolve,
+   check the `api` service's **Connect** tab, which shows its exact internal
+   address to use instead.
+
+5. **Run migrations** before the app receives traffic. Render's **Pre-Deploy
+   Command** (Settings → Pre-Deploy Command, on the `api` service) runs
+   before each deploy goes live, so set it to:
+   ```
+   pnpm --filter @clipforge/database exec prisma migrate deploy
+   ```
+   For one-off tasks like seeding, use the `api` service's **Shell** tab in
+   the Render dashboard:
+   ```bash
+   pnpm --filter @clipforge/database exec tsx prisma/seed.ts
+   ```
+
+6. **Deploy** - Render builds automatically on push to `main` once services
+   are created (it already has this repo's latest push). First build takes
+   a few minutes - the worker image also installs FFmpeg via apt. Watch
+   each service's **Logs** tab.
+
+7. Visit the `web` service's `.onrender.com` URL. Same troubleshooting note
+   as Railway: if login/CSRF fails, the #1 cause is `WEB_APP_URL` on `api`
+   not exactly matching web's actual public URL.
+
 ## Release checklist
 
 1. Run `pnpm prisma:deploy` against the target database (idempotent, safe to
